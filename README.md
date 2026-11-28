@@ -59,7 +59,16 @@ CGO_ENABLED=0 go build ./...
 
 # 使用 MyGo CLI 打包桌面应用（读取 mygo.json 与 resources/icon.png）
 go tool mygo build
+
+# 使用 Inno Setup 6 构建 Windows 安装包（输出到 build/installer/）
+.\scripts\build-installer.ps1
 ```
+
+> 如需单独执行 Inno Setup 编译（已先运行 `go tool mygo build -skip-installer`）：
+>
+> ```powershell
+> & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer\setup.iss
+> ```
 
 ### 测试与静态检查
 
@@ -83,6 +92,8 @@ session_manager_mygo/
 ├── main.go                     # 应用入口、窗口与标题栏配置、生命周期管理
 ├── main_test.go                # 无头 UI 交互流程与异步偏好持久化测试
 ├── mygo.json                   # MyGo 打包配置与应用元数据
+├── installer/setup.iss         # Inno Setup 6 Windows 安装包脚本
+├── scripts/build-installer.ps1 # Windows 一键编译并生成安装包脚本
 ├── docs/screenshots/app.png    # 应用界面截图
 ├── resources/                  # 打包图标（icon.png / icon.ico）
 └── internal/
