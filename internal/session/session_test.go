@@ -95,14 +95,24 @@ func TestClaudeScanParseAndDelete(t *testing.T) {
 	if len(hits) != 1 || hits[0].SourcePath != sessFile {
 		t.Fatalf("expected 1 FTS hit, got %+v", hits)
 	}
-	// Short 2-char query (LIKE fallback)
-	shortHits, err := idx.Search(context.Background(), "ok", "claude", 50)
+	// Short 2-char query (LIKE fallback) matches indexed assistant text
+	shortHits, err := idx.Search(context.Background(), "is", "claude", 50)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_ = shortHits
+	if len(shortHits) != 1 || shortHits[0].SourcePath != sessFile {
+		t.Fatalf("expected 1 short-query LIKE hit for 'is', got %+v", shortHits)
+	}
+	// Tool-only text ("updated ok") is excluded from content index
+	toolOnlyHits, err := idx.Search(context.Background(), "ok", "claude", 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(toolOnlyHits) != 0 {
+		t.Fatalf("expected tool-role output to be excluded from content search, got %+v", toolOnlyHits)
+	}
 
-	// Delete session + sidecar
+	// Delete session + sidecar and verify FTS index & cache are purged
 	if err := mgr.DeleteSession(DeleteSessionRequest{
 		ProviderID: s.ProviderID,
 		SessionID:  s.SessionID,
@@ -115,6 +125,16 @@ func TestClaudeScanParseAndDelete(t *testing.T) {
 	}
 	if _, err := os.Stat(sidecarDir); !os.IsNotExist(err) {
 		t.Fatalf("expected sidecar directory to be removed")
+	}
+	afterDeleteHits, err := idx.Search(context.Background(), "green", "all", 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(afterDeleteHits) != 0 {
+		t.Fatalf("expected deleted session to be purged from FTS index, got %+v", afterDeleteHits)
+	}
+	if _, _, err := mgr.LoadMessages(s.ProviderID, s.SourcePath); err == nil {
+		t.Fatalf("expected LoadMessages to fail after deleting session (cache must be invalidated)")
 	}
 	idx.Close()
 }
@@ -195,6 +215,9 @@ func TestRejectsOutsideRootDeletion(t *testing.T) {
 	})
 	if err == nil || !strings.Contains(err.Error(), "outside provider roots") {
 		t.Fatalf("expected outside-root error, got %v", err)
+	}
+	if _, statErr := os.Stat(outside); statErr != nil {
+		t.Fatalf("outside-root file must remain untouched after rejected delete, stat err=%v", statErr)
 	}
 }
 

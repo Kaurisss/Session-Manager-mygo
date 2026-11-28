@@ -64,7 +64,9 @@ func (a *App) viewDialogs(c *ui.Context) {
 					for _, p := range session.AllProviders {
 						prov := p
 						ui.Row(c).FillWidth().Gap(t.Space(2)).AlignItems(ui.Start).Children(func() {
-							ui.Box(c).Size(8, 8).Radius(4).Background(ui.Hex(prov.AccentHex)).Margin(t.Space(1.5), 0, 0, 0)
+							ui.Box(c).Padding(t.Space(0.5), 0, 0, 0).Children(func() {
+								RenderProviderIcon(c, prov.ID, 16)
+							})
 							ui.Text(c, prov.DisplayName).FontSize(t.Rem(0.88)).FontWeight(500).Width(130)
 							ui.Column(c).Grow(1).Gap(t.Space(0.5)).Children(func() {
 								for _, dp := range prov.DefaultPaths {

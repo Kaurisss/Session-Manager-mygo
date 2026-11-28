@@ -3,6 +3,7 @@ package main
 import (
 	"log"
 	"path/filepath"
+	"runtime"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -34,16 +35,23 @@ func main() {
 	platform.SetThemeMode(app.Prefs.ThemeMode)
 
 	mygo.App.WhenReady(func() {
+		hideNativeButtons := runtime.GOOS != "darwin"
 		win := mygo.NewWindow(mygo.WindowOptions{
-			Title:     "Session Manager",
-			Width:     1280,
-			Height:    820,
-			MinWidth:  820,
-			MinHeight: 540,
-			StateKey:  "main",
-			Content:   ui.View(app.View),
+			Title:             "Session Manager",
+			Width:             1280,
+			Height:            820,
+			MinWidth:          820,
+			MinHeight:         540,
+			StateKey:          "main",
+			TitleBarStyle:     mygo.TitleBarHidden,
+			HideWindowButtons: hideNativeButtons,
+			Content:           ui.View(app.View),
 		})
+		if png := appui.AppIconPNG(); len(png) > 0 {
+			_ = win.SetIcon(png)
+		}
 		app.Window = win
+		app.CustomWindowButtons = hideNativeButtons
 		app.Platform = appui.DesktopPlatform{Window: win}
 		app.StartInitialScan()
 	})

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -22,6 +23,10 @@ type Platform interface {
 	SaveMarkdownDialog(defaultName string) (string, error)
 	LaunchTerminal(targetID, command, cwd string) error
 	SetThemeMode(mode string)
+	MinimizeWindow()
+	ToggleMaximizeWindow()
+	IsWindowMaximized() bool
+	CloseWindow()
 }
 
 // DesktopPlatform implements Platform using MyGo desktop services.
@@ -59,6 +64,28 @@ func (p DesktopPlatform) SetThemeMode(mode string) {
 		mygo.Theme.SetSource(mygo.ThemeDark)
 	default:
 		mygo.Theme.SetSource(mygo.ThemeSystem)
+	}
+}
+
+func (p DesktopPlatform) MinimizeWindow() {
+	if p.Window != nil {
+		p.Window.Minimize()
+	}
+}
+
+func (p DesktopPlatform) ToggleMaximizeWindow() {
+	if p.Window != nil {
+		p.Window.ToggleMaximize()
+	}
+}
+
+func (p DesktopPlatform) IsWindowMaximized() bool {
+	return p.Window != nil && p.Window.IsMaximized()
+}
+
+func (p DesktopPlatform) CloseWindow() {
+	if p.Window != nil {
+		p.Window.Close()
 	}
 }
 
@@ -114,8 +141,14 @@ type App struct {
 	CheckedKeys      map[string]bool
 
 	// Filtered/grouped rows rebuilt on demand
-	orderedSessions []session.SessionMeta
-	listRows        []listRow
+	orderedSessions     []session.SessionMeta
+	cachedProjectGroups []session.ProjectGroup
+	listRows            []listRow
+
+	// Async coalesced preferences persistence (never blocks UI thread)
+	prefsSaveMu      sync.Mutex
+	prefsSavePending *session.Preferences
+	prefsSaveRunning bool
 
 	// Full-text content search
 	ContentHits        map[string]session.ContentHit
@@ -154,6 +187,14 @@ type App struct {
 	FindHits       []session.ReaderSearchHit
 	lastFindMatch  int
 	lastFindQuery  string
+
+	// Minimap outline hover state
+	HoveredOutlineTurn int
+	minimapRailHandle  ui.Handle
+	readerBodyHandle   ui.Handle
+
+	// Embedded window chrome buttons (when Win32/Linux native title bar is hidden)
+	CustomWindowButtons bool
 
 	// Dialogs
 	DeleteDialogOpen bool
@@ -197,8 +238,9 @@ func NewApp(mgr *session.Manager, prefsPath string, platform Platform) *App {
 		TurnOverrides:     make(map[string]bool),
 		StepExpanded:      make(map[string]bool),
 		DiffStates:        make(map[string]*editor.DiffState),
-		pendingJumpMsgIdx: -1,
-		lastFindMatch:     -1,
+		pendingJumpMsgIdx:  -1,
+		lastFindMatch:      -1,
+		HoveredOutlineTurn: -1,
 	}
 	a.MDOptions = markdown.Options{
 		WrapCode: true,
@@ -232,7 +274,36 @@ func (a *App) savePrefs() {
 	} else {
 		a.Prefs.GroupMode = "project"
 	}
-	_ = session.SavePreferences(a.PrefsPath, a.Prefs)
+	if a.PrefsPath == "" {
+		return
+	}
+	snap := a.Prefs
+	snap.ExpandedProjects = append([]string(nil), keys...)
+	path := a.PrefsPath
+
+	a.prefsSaveMu.Lock()
+	a.prefsSavePending = &snap
+	if a.prefsSaveRunning {
+		a.prefsSaveMu.Unlock()
+		return
+	}
+	a.prefsSaveRunning = true
+	a.prefsSaveMu.Unlock()
+
+	go func() {
+		for {
+			a.prefsSaveMu.Lock()
+			next := a.prefsSavePending
+			a.prefsSavePending = nil
+			if next == nil {
+				a.prefsSaveRunning = false
+				a.prefsSaveMu.Unlock()
+				return
+			}
+			a.prefsSaveMu.Unlock()
+			_ = session.SavePreferences(path, *next)
+		}
+	}()
 }
 
 // StartInitialScan triggers scanning all local providers in the background.
@@ -323,79 +394,95 @@ func (a *App) rebuildListRows() {
 		session.SortSessionsByTime(merged)
 	}
 
+	if a.GroupModeIdx == 0 {
+		a.cachedProjectGroups = session.GroupSessionsByProject(merged, "未知目录", "Codex 聊天")
+		a.rebuildProjectListRowsFast()
+		return
+	}
+	a.cachedProjectGroups = nil
+
 	var rows []listRow
 	var ordered []session.SessionMeta
 	searching := strings.TrimSpace(a.Query) != ""
-
-	if a.GroupModeIdx == 0 {
-		groups := session.GroupSessionsByProject(merged, "未知目录", "Codex 聊天")
-		for _, g := range groups {
-			isOpen := searching || a.ExpandedProjects[g.Key] || len(groups) <= 3
-			rows = append(rows, listRow{
-				kind:     listRowProjectHeader,
-				key:      "proj:" + g.Key,
-				groupKey: g.Key,
-				label:    g.Label,
-				subLabel: session.ShortenHomePath(g.ProjectDir),
-				count:    len(g.Sessions),
-				expanded: isOpen,
-			})
-			for _, s := range g.Sessions {
-				ordered = append(ordered, s)
-				if !isOpen {
-					continue
+	groups := session.GroupSessionsByTime(merged, time.Now())
+	for _, g := range groups {
+		rows = append(rows, listRow{
+			kind:  listRowTimeHeader,
+			key:   "time:" + string(g.Bucket),
+			label: session.TimeBucketLabel(g.Bucket),
+			count: len(g.Sessions),
+		})
+		for _, s := range g.Sessions {
+			ordered = append(ordered, s)
+			var hitPtr *session.ContentHit
+			if searching {
+				if h, ok := a.ContentHits[s.ContentKey()]; ok {
+					hc := h
+					hitPtr = &hc
 				}
-				var hitPtr *session.ContentHit
-				if searching {
-					if h, ok := a.ContentHits[s.ContentKey()]; ok {
-						hc := h
-						hitPtr = &hc
-					}
-				}
-				rows = append(rows, listRow{
-					kind:       listRowSession,
-					key:        s.Key(),
-					session:    s,
-					contentHit: hitPtr,
-				})
 			}
-		}
-	} else {
-		groups := session.GroupSessionsByTime(merged, time.Now())
-		for _, g := range groups {
 			rows = append(rows, listRow{
-				kind:  listRowTimeHeader,
-				key:   "time:" + string(g.Bucket),
-				label: session.TimeBucketLabel(g.Bucket),
-				count: len(g.Sessions),
+				kind:       listRowSession,
+				key:        s.Key(),
+				session:    s,
+				contentHit: hitPtr,
 			})
-			for _, s := range g.Sessions {
-				ordered = append(ordered, s)
-				var hitPtr *session.ContentHit
-				if searching {
-					if h, ok := a.ContentHits[s.ContentKey()]; ok {
-						hc := h
-						hitPtr = &hc
-					}
-				}
-				rows = append(rows, listRow{
-					kind:       listRowSession,
-					key:        s.Key(),
-					session:    s,
-					contentHit: hitPtr,
-				})
-			}
 		}
 	}
 
 	a.orderedSessions = ordered
 	a.listRows = rows
+	a.syncSelectedListIdx()
+}
 
-	// Keep SelectedListIdx aligned with ActiveSession
+// rebuildProjectListRowsFast flattens already-grouped cachedProjectGroups into listRows
+// without re-running metadata search or project grouping (instant expand/collapse).
+func (a *App) rebuildProjectListRowsFast() {
+	groups := a.cachedProjectGroups
+	searching := strings.TrimSpace(a.Query) != ""
+	rows := make([]listRow, 0, len(groups)*2)
+	ordered := make([]session.SessionMeta, 0, len(a.Sessions))
+	for _, g := range groups {
+		isOpen := searching || a.ExpandedProjects[g.Key] || len(groups) <= 3
+		rows = append(rows, listRow{
+			kind:     listRowProjectHeader,
+			key:      "proj:" + g.Key,
+			groupKey: g.Key,
+			label:    g.Label,
+			subLabel: session.ShortenHomePath(g.ProjectDir),
+			count:    len(g.Sessions),
+			expanded: isOpen,
+		})
+		for _, s := range g.Sessions {
+			ordered = append(ordered, s)
+			if !isOpen {
+				continue
+			}
+			var hitPtr *session.ContentHit
+			if searching {
+				if h, ok := a.ContentHits[s.ContentKey()]; ok {
+					hc := h
+					hitPtr = &hc
+				}
+			}
+			rows = append(rows, listRow{
+				kind:       listRowSession,
+				key:        s.Key(),
+				session:    s,
+				contentHit: hitPtr,
+			})
+		}
+	}
+	a.orderedSessions = ordered
+	a.listRows = rows
+	a.syncSelectedListIdx()
+}
+
+func (a *App) syncSelectedListIdx() {
 	a.SelectedListIdx = -1
 	if a.ActiveSession != nil {
 		ak := a.ActiveSession.Key()
-		for i, r := range rows {
+		for i, r := range a.listRows {
 			if r.kind == listRowSession && r.key == ak {
 				a.SelectedListIdx = i
 				break
@@ -855,17 +942,93 @@ func (a *App) View(c *ui.Context) {
 	}
 
 	t := c.Theme()
-	ui.Box(c).Fill().Background(t.Background).Children(func() {
-		ui.Split(c, &a.Prefs.SidebarWidth,
-			func() { a.viewSidebar(c) },
-			func() {
-				ui.Split(c, &a.Prefs.ListWidth,
-					func() { a.viewListPane(c) },
-					func() { a.viewReaderPane(c) },
-				).SplitReset(340).Fill()
-			},
-		).SplitReset(210).Fill()
+	ui.Column(c).Fill().Background(t.Background).Children(func() {
+		a.viewTitleBar(c)
+		ui.Divider(c)
+		ui.Box(c).Grow(1).FillWidth().Children(func() {
+			ui.Split(c, &a.Prefs.SidebarWidth,
+				func() { a.viewSidebar(c) },
+				func() {
+					ui.Split(c, &a.Prefs.ListWidth,
+						func() { a.viewListPane(c) },
+						func() { a.viewReaderPane(c) },
+					).SplitReset(340).Fill()
+				},
+			).SplitReset(210).Fill()
+		})
 	})
 
 	a.viewDialogs(c)
+}
+
+func (a *App) viewTitleBar(c *ui.Context) {
+	t := c.Theme()
+	bar := c.TitleBar()
+	barHeight := max(bar.Height, float32(36))
+	padLeft := max(bar.Left+10, float32(12))
+	padRight := float32(0)
+	if !a.CustomWindowButtons {
+		padRight = max(bar.Right+10, float32(12))
+	}
+
+	ui.Row(c).FillWidth().Height(barHeight).Background(t.Surface).AlignItems(ui.Center).Children(func() {
+		// Left branding + draggable region
+		ui.Row(c).Grow(1).FillHeight().Padding(0, padRight, 0, padLeft).Gap(t.Space(2)).AlignItems(ui.Center).DragWindow().Children(func() {
+			RenderAppIcon(c, 18)
+			ui.Text(c, "Session Manager").FontSize(t.Rem(0.88)).FontWeight(600)
+			if a.Scanning {
+				ui.Spinner(c).Label("正在扫描会话")
+			} else if len(a.Sessions) > 0 {
+				ui.Textf(c, "· %d 个会话", len(a.Sessions)).FontSize(t.Rem(0.78)).TextColor(t.TextMuted)
+			}
+			ui.Spacer(c)
+		})
+
+		// Embedded Win32 / Linux window control buttons (Minimize, Maximize/Restore, Close)
+		if a.CustomWindowButtons {
+			ui.Row(c).FillHeight().AlignItems(ui.Stretch).Children(func() {
+				minBtn := ui.Box(c).Width(42).FillHeight().Center().Label("最小化").Tooltip("最小化")
+				if minBtn.Hovered() {
+					minBtn.Background(t.SurfaceHover)
+				}
+				minBtn.Children(func() {
+					ui.Icon(c, iconWinMin).Size(11, 11).TextColor(t.Text)
+				})
+				if minBtn.Clicked() {
+					a.Platform.MinimizeWindow()
+				}
+
+				maximized := a.Platform.IsWindowMaximized()
+				maxLabel := "最大化"
+				maxIcon := iconWinMax
+				if maximized {
+					maxLabel = "还原"
+					maxIcon = iconWinRestore
+				}
+				maxBtn := ui.Box(c).Width(42).FillHeight().Center().MaximizeButton().Label(maxLabel).Tooltip(maxLabel)
+				if maxBtn.Hovered() {
+					maxBtn.Background(t.SurfaceHover)
+				}
+				maxBtn.Children(func() {
+					ui.Icon(c, maxIcon).Size(11, 11).TextColor(t.Text)
+				})
+				if maxBtn.Clicked() {
+					a.Platform.ToggleMaximizeWindow()
+				}
+
+				closeBtn := ui.Box(c).Width(44).FillHeight().Center().Label("关闭窗口").Tooltip("关闭")
+				closeFg := t.Text
+				if closeBtn.Hovered() {
+					closeBtn.Background(ui.Hex("#e81123"))
+					closeFg = ui.Hex("#ffffff")
+				}
+				closeBtn.Children(func() {
+					ui.Icon(c, iconWinClose).Size(11, 11).TextColor(closeFg)
+				})
+				if closeBtn.Clicked() {
+					a.Platform.CloseWindow()
+				}
+			})
+		}
+	})
 }

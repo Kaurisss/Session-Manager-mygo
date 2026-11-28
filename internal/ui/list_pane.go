@@ -38,8 +38,7 @@ func (a *App) viewListPane(c *ui.Context) {
 				if ui.Toggle(c, &contentOn, "正文").Tooltip("启用 SQLite FTS5 全文检索（搜索消息正文）").Changed() {
 					a.ToggleContentSearch(contentOn)
 				}
-				if ui.Toggle(c, &a.SelectionMode, "").Label("批量选择").Tooltip("批量选择会话进行删除").
-					Children(func() { ui.Icon(c, iconCheckBox).Size(14, 14) }).Changed() {
+				if squareIconToggle(c, &a.SelectionMode, iconCheckBox, 14, "批量选择", "批量选择会话进行删除").Changed() {
 					if !a.SelectionMode {
 						clear(a.CheckedKeys)
 					}
@@ -118,7 +117,6 @@ func (a *App) viewListPane(c *ui.Context) {
 			}
 			return r.label
 		}
-		a.ListState.Selected = &a.SelectedListIdx
 
 		ui.List(c, &a.ListState, len(a.listRows)).Grow(1).FillWidth().Label("会话列表").Rows(func(row ui.ListRow) {
 			rc := row.Context
@@ -131,7 +129,8 @@ func (a *App) viewListPane(c *ui.Context) {
 					bg = t.SurfaceHover
 				}
 				hdr := ui.Row(rc).FillWidth().Background(bg).Padding(t.Space(1.75), t.Space(3)).
-					Gap(t.Space(1.5)).AlignItems(ui.Center).BorderWidth(0, 0, 1, 0).BorderColor(t.Border)
+					Gap(t.Space(1.5)).AlignItems(ui.Center).BorderWidth(0, 0, 1, 0).BorderColor(t.Border).
+					Label(item.label)
 				hdr.Children(func() {
 					if item.expanded {
 						ui.Icon(rc, iconChevD).Size(13, 13).TextColor(t.TextMuted)
@@ -139,16 +138,16 @@ func (a *App) viewListPane(c *ui.Context) {
 						ui.Icon(rc, iconChevR).Size(13, 13).TextColor(t.TextMuted)
 					}
 					ui.Icon(rc, iconFolder).Size(14, 14).TextColor(t.TextMuted)
-					ui.Text(rc, item.label).FontSize(t.Rem(0.86)).FontWeight(600).Lines(1, 1).Ellipsis("…")
+					ui.Text(rc, item.label).FontSize(t.Rem(0.86)).FontWeight(600).TextColor(t.Text).SingleLine()
 					if item.subLabel != "" && item.subLabel != item.label {
 						ui.Text(rc, item.subLabel).FontSize(t.Rem(0.76)).TextColor(t.TextMuted).
-							Grow(1).Lines(1, 1).Ellipsis("…")
+							Grow(1).SingleLine()
 					} else {
 						ui.Spacer(rc)
 					}
 					ui.Badge(rc, fmt.Sprint(item.count))
 				})
-				if hdr.RowClicked() {
+				if hdr.Clicked() {
 					toggleGroupKey = item.groupKey
 				}
 
@@ -166,18 +165,15 @@ func (a *App) viewListPane(c *ui.Context) {
 				isActive := a.ActiveSession != nil && a.ActiveSession.Key() == s.Key()
 				bg := t.Background
 				if isActive {
-					bg = t.SurfaceHover
+					bg = t.SurfacePressed
 				} else if row.Hovered() {
-					bg = t.Surface
+					bg = t.SurfaceHover
 				}
-				accent := ui.Hex(session.GetProviderInfo(s.ProviderID).AccentHex)
 
-				box := ui.Column(rc).FillWidth().Background(bg).
+				box := ui.Column(rc).FillWidth().Background(bg).TextColor(t.Text).
 					Padding(t.Space(2), t.Space(3)).Gap(t.Space(1)).
-					BorderWidth(0, 0, 1, 0).BorderColor(t.Border)
-				if isActive {
-					box.BorderStartWidth(3).BorderColor(accent)
-				}
+					BorderWidth(0, 0, 1, 0).BorderColor(t.Border).
+					Label(s.DisplayTitle())
 
 				// Context menu on right-click
 				box.PopoverMenu(func(m *ui.Menu) {
@@ -234,13 +230,16 @@ func (a *App) viewListPane(c *ui.Context) {
 							}
 						}
 						if a.AppFilter == "all" {
-							ui.Box(rc).Size(8, 8).Radius(4).Background(accent)
+							RenderProviderIcon(rc, s.ProviderID, 15)
 						}
 						titleText := s.DisplayTitle()
-						ui.Text(rc, titleText).FontSize(t.Rem(0.92)).FontWeight(500).
-							Grow(1).Lines(1, 1).Ellipsis("…")
+						titleEl := ui.Text(rc, titleText).FontSize(t.Rem(0.92)).FontWeight(500).TextColor(t.Text).
+							Grow(1).SingleLine()
+						if isActive {
+							titleEl.FontWeight(600)
+						}
 						if ts := session.FormatRelativeTime(s.SortTime(), now); ts != "" {
-							ui.Text(rc, ts).FontSize(t.Rem(0.76)).TextColor(t.TextMuted)
+							ui.Text(rc, ts).FontSize(t.Rem(0.76)).TextColor(t.TextMuted).SingleLine()
 						}
 					})
 
@@ -251,7 +250,7 @@ func (a *App) viewListPane(c *ui.Context) {
 							if dirName == "" {
 								dirName = "未知目录"
 							}
-							ui.Text(rc, dirName).FontSize(t.Rem(0.78)).TextColor(t.TextMuted)
+							ui.Text(rc, dirName).FontSize(t.Rem(0.78)).TextColor(t.TextMuted).SingleLine()
 							ui.Text(rc, "·").FontSize(t.Rem(0.78)).TextColor(t.TextMuted)
 						}
 						if item.contentHit != nil && len(item.contentHit.Snippets) > 0 {
@@ -259,10 +258,10 @@ func (a *App) viewListPane(c *ui.Context) {
 							a.renderHighlightedText(rc, "正文："+snip.Text, a.Query, t.Rem(0.8), t.TextMuted)
 						} else if last := s.LastText(); last != "" {
 							ui.Text(rc, last).FontSize(t.Rem(0.8)).TextColor(t.TextMuted).
-								Grow(1).Lines(1, 1).Ellipsis("…")
+								Grow(1).SingleLine()
 						} else if a.AppFilter == "all" {
 							ui.Text(rc, session.GetProviderInfo(s.ProviderID).DisplayName).
-								FontSize(t.Rem(0.78)).TextColor(t.TextMuted).Grow(1)
+								FontSize(t.Rem(0.78)).TextColor(t.TextMuted).Grow(1).SingleLine()
 						}
 						if s.IsArchived() {
 							ui.Badge(rc, "已归档")
@@ -286,7 +285,7 @@ func (a *App) viewListPane(c *ui.Context) {
 					}
 				})
 
-				if box.RowClicked() {
+				if box.Clicked() {
 					if a.SelectionMode {
 						if session.CanDeleteSession(s) {
 							if a.CheckedKeys[s.Key()] {
@@ -336,13 +335,14 @@ func (a *App) viewListPane(c *ui.Context) {
 
 		// Deferred mutations after list loop (per mygo-usage rules)
 		if toggleGroupKey != "" {
+			a.ListState.HoldPlace()
 			if a.ExpandedProjects[toggleGroupKey] {
 				delete(a.ExpandedProjects, toggleGroupKey)
 			} else {
 				a.ExpandedProjects[toggleGroupKey] = true
 			}
+			a.rebuildProjectListRowsFast()
 			a.savePrefs()
-			a.rebuildListRows()
 		}
 		if openTarget != nil {
 			a.OpenSession(*openTarget, openJump)
@@ -371,12 +371,12 @@ func (a *App) renderHighlightedText(c *ui.Context, text, query string, fontSize 
 	t := c.Theme()
 	needle := strings.ToLower(strings.TrimSpace(query))
 	if needle == "" {
-		ui.Text(c, text).FontSize(fontSize).TextColor(color).Grow(1).Lines(1, 1).Ellipsis("…")
+		ui.Text(c, text).FontSize(fontSize).TextColor(color).Grow(1).SingleLine()
 		return
 	}
 	lower := strings.ToLower(text)
 	if len(lower) != len(text) || !strings.Contains(lower, needle) {
-		ui.Text(c, text).FontSize(fontSize).TextColor(color).Grow(1).Lines(1, 1).Ellipsis("…")
+		ui.Text(c, text).FontSize(fontSize).TextColor(color).Grow(1).SingleLine()
 		return
 	}
 	var spans []ui.Span
@@ -401,5 +401,5 @@ func (a *App) renderHighlightedText(c *ui.Context, text, query string, fontSize 
 		})
 		pos += idx + len(needle)
 	}
-	ui.RichText(c, spans...).FontSize(fontSize).TextColor(color).Grow(1).Lines(1, 1).Ellipsis("…")
+	ui.RichText(c, spans...).FontSize(fontSize).TextColor(color).Grow(1).SingleLine()
 }

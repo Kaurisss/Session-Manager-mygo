@@ -1,7 +1,7 @@
 package appui
 
 import (
-	"fmt"
+	"math"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
@@ -27,7 +27,6 @@ func (a *App) viewReaderPane(c *ui.Context) {
 	s := *a.ActiveSession
 	info := session.GetProviderInfo(s.ProviderID)
 	style := session.GetReaderStyle(s.ProviderID)
-	accent := ui.Hex(info.AccentHex)
 
 	title := s.DisplayTitle()
 	if strings.TrimSpace(s.Title) == "" && len(a.Turns) > 0 {
@@ -42,17 +41,15 @@ func (a *App) viewReaderPane(c *ui.Context) {
 		// ── Reader Header ───────────────────────────────────────────────
 		ui.Column(c).Padding(t.Space(2.5), t.Space(4)).Gap(t.Space(1.5)).Background(t.Surface).Children(func() {
 			ui.Row(c).FillWidth().Gap(t.Space(2)).AlignItems(ui.Center).Children(func() {
-				// App badge + title
-				ui.Box(c).Size(10, 10).Radius(5).Background(accent)
-				ui.Text(c, title).FontSize(t.Rem(1.05)).FontWeight(600).Grow(1).Lines(1, 1).Ellipsis("…").Selectable()
+				// Authentic brand icon + selectable title
+				RenderProviderIcon(c, s.ProviderID, 18)
+				ui.Text(c, title).FontSize(t.Rem(1.02)).FontWeight(600).Grow(1).Lines(1, 1).Ellipsis("…").Selectable()
 
-				// Prev / Next session navigation
-				if ui.Button(c, "").Label("上一个会话").Tooltip("上一个会话").Disabled(!hasPrev).
-					Children(func() { ui.Icon(c, iconChevL).Size(14, 14) }).Clicked() && hasPrev {
+				// Compact square Prev / Next session buttons
+				if squareIconButton(c, iconChevL, 14, "上一个会话", "上一个会话").Disabled(!hasPrev).Clicked() && hasPrev {
 					a.OpenSession(a.orderedSessions[orderIdx-1], -1)
 				}
-				if ui.Button(c, "").Label("下一个会话").Tooltip("下一个会话").Disabled(!hasNext).
-					Children(func() { ui.Icon(c, iconChevR).Size(14, 14) }).Clicked() && hasNext {
+				if squareIconButton(c, iconChevR, 14, "下一个会话", "下一个会话").Disabled(!hasNext).Clicked() && hasNext {
 					a.OpenSession(a.orderedSessions[orderIdx+1], -1)
 				}
 
@@ -84,9 +81,8 @@ func (a *App) viewReaderPane(c *ui.Context) {
 					ui.Button(c, "无法恢复").Disabled(true)
 				}
 
-				// More actions PopoverMenuButton
-				ui.Button(c, "").Label("更多会话操作").Tooltip("更多操作").
-					Children(func() { ui.Icon(c, iconMore).Size(15, 15) }).
+				// Compact square More actions PopoverMenuButton
+				squareIconButton(c, iconMore, 15, "更多会话操作", "更多操作").
 					PopoverMenuButton(func(m *ui.Menu) {
 						canExport := len(a.Turns) > 0
 						if m.Item("复制整段为 Markdown").Disabled(!canExport).Chosen() {
@@ -190,14 +186,15 @@ func (a *App) viewReaderPane(c *ui.Context) {
 				a.rebuildReaderRows()
 			}
 			ui.Spacer(c)
-			if ui.Toggle(c, &a.FindOpen, "").Label("会话内查找").Tooltip("会话内查找 (Ctrl/Cmd+F)").
-				Children(func() { ui.Icon(c, iconSearch).Size(14, 14) }).Changed() {
+			if squareIconToggle(c, &a.FindOpen, iconSearch, 14, "会话内查找", "会话内查找 (Ctrl/Cmd+F)").Changed() {
 				a.rebuildReaderRows()
 			}
 			outlineOn := a.Prefs.OutlineOpen
-			if ui.Toggle(c, &outlineOn, "").Label("对话目录").Tooltip("显示/隐藏右侧对话目录").
-				Children(func() { ui.Icon(c, iconOutline).Size(14, 14) }).Changed() {
+			if squareIconToggle(c, &outlineOn, iconOutline, 14, "对话目录", "显示/隐藏悬浮对话目录").Changed() {
 				a.Prefs.OutlineOpen = outlineOn
+				if !outlineOn {
+					a.HoveredOutlineTurn = -1
+				}
 				a.savePrefs()
 			}
 		})
@@ -221,19 +218,14 @@ func (a *App) viewReaderPane(c *ui.Context) {
 
 		ui.Divider(c)
 
-		// ── Reader Content + Optional Outline Split ─────────────────────
-		if a.Prefs.OutlineOpen && len(a.Turns) > 0 && !a.ReaderLoading && a.ReaderError == "" {
-			ui.Split(c, &a.Prefs.OutlineWidth,
-				func() { a.viewReaderBody(c, s, info, style, accent) },
-				func() { a.viewOutlinePane(c) },
-			).Grow(1).FillWidth()
-		} else {
-			a.viewReaderBody(c, s, info, style, accent)
-		}
+		// ── Full-Width Reader Body with Floating Minimap Rail & Circular Scroll Button ─
+		ui.Box(c).Grow(1).FillWidth().Children(func() {
+			a.viewReaderBody(c, s, info, style)
+		})
 	})
 }
 
-func (a *App) viewReaderBody(c *ui.Context, s session.SessionMeta, info session.ProviderInfo, style session.AgentReaderStyle, accent ui.Color) {
+func (a *App) viewReaderBody(c *ui.Context, s session.SessionMeta, info session.ProviderInfo, style session.AgentReaderStyle) {
 	t := c.Theme()
 
 	if a.ReaderLoading {
@@ -281,11 +273,18 @@ func (a *App) viewReaderBody(c *ui.Context, s session.SessionMeta, info session.
 		return
 	}
 
-	// Highlighted row key for active FindBar hit
 	activeHitKey := ""
 	if a.FindOpen && a.FindMatchIdx >= 0 && a.FindMatchIdx < len(a.FindHits) {
 		activeHitKey = a.FindHits[a.FindMatchIdx].RowKey
 	}
+
+	// Extra left inset when the floating minimap rail is shown on the left edge.
+	showMinimap := a.Prefs.OutlineOpen && len(a.Turns) > 1
+	padLeft := t.Space(5)
+	if showMinimap {
+		padLeft = 44
+	}
+	padRight := t.Space(5)
 
 	var toggleTurnKey string
 	var toggleTurnNext bool
@@ -299,7 +298,7 @@ func (a *App) viewReaderBody(c *ui.Context, s session.SessionMeta, info session.
 		return i
 	}
 
-	ui.Box(c).Fill().Children(func() {
+	ui.Box(c).Fill().Bind(&a.readerBodyHandle).Children(func() {
 		ui.List(c, &a.ReaderListState, len(a.ReaderRows), func(i int) {
 			row := a.ReaderRows[i]
 			turn := a.Turns[row.TurnIndex]
@@ -307,13 +306,13 @@ func (a *App) viewReaderBody(c *ui.Context, s session.SessionMeta, info session.
 
 			switch row.Kind {
 			case session.RowTurnDivider:
-				ui.Box(c).Padding(t.Space(2), t.Space(5)).FillWidth().Children(func() {
+				ui.Box(c).Padding(t.Space(2), padRight, t.Space(2), padLeft).FillWidth().Children(func() {
 					ui.Divider(c)
 				})
 
 			case session.RowEvent:
 				if row.Event != nil {
-					ui.Row(c).FillWidth().Padding(t.Space(1), t.Space(5)).Justify(ui.Center).Children(func() {
+					ui.Row(c).FillWidth().Padding(t.Space(1), padRight, t.Space(1), padLeft).Justify(ui.Center).Children(func() {
 						ui.Box(c).Padding(t.Space(1), t.Space(2.5)).Radius(t.Radius).
 							Background(t.Surface).Border(1, t.Border).Children(func() {
 							ui.Text(c, session.DescribeEvent(*row.Event)).
@@ -325,7 +324,7 @@ func (a *App) viewReaderBody(c *ui.Context, s session.SessionMeta, info session.
 			case session.RowInjected:
 				if row.MessageIndex >= 0 && row.MessageIndex < len(a.Messages) {
 					msg := a.Messages[row.MessageIndex]
-					ui.Box(c).FillWidth().Padding(t.Space(1), t.Space(5)).Children(func() {
+					ui.Box(c).FillWidth().Padding(t.Space(1), padRight, t.Space(1), padLeft).Children(func() {
 						ui.Column(c).FillWidth().Padding(t.Space(2), t.Space(3)).Radius(t.Radius).
 							Background(t.Surface).Border(1, t.Border).Gap(t.Space(1)).Children(func() {
 							ui.Textf(c, "系统注入 (%s)", msg.Role).FontSize(t.Rem(0.76)).FontWeight(600).TextColor(t.TextMuted)
@@ -337,35 +336,33 @@ func (a *App) viewReaderBody(c *ui.Context, s session.SessionMeta, info session.
 
 			case session.RowQuestion:
 				if turn.Question != nil {
+					// Clean neutral prompt card: subtle surface fill, hairline neutral border, no colored thick left bar.
 					cardBg := t.Surface
-					borderColor := accent
 					if isActiveHit {
-						cardBg = t.Warning.Alpha(0.14)
-						borderColor = t.Warning
+						cardBg = t.Warning.Alpha(0.12)
 					}
-					ui.Box(c).FillWidth().Padding(t.Space(2), t.Space(5)).Children(func() {
-						ui.Column(c).FillWidth().Padding(t.Space(2.5), t.Space(3.5)).Radius(t.Radius).
-							Background(cardBg).Border(1, t.Border).BorderStartWidth(3).BorderColor(borderColor).
+					ui.Box(c).FillWidth().Padding(t.Space(2), padRight, t.Space(2), padLeft).Children(func() {
+						ui.Column(c).FillWidth().Padding(t.Space(3), t.Space(3.5)).Radius(10).
+							Background(cardBg).Border(1, t.Border).
 							Gap(t.Space(1.5)).Children(func() {
 							ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(t.Space(2)).Children(func() {
-								ui.Text(c, "你").FontSize(t.Rem(0.84)).FontWeight(600).TextColor(accent)
+								ui.Text(c, "你").FontSize(t.Rem(0.82)).FontWeight(600).TextColor(t.TextMuted)
 								if ts := session.FormatShortDateTime(turn.Question.TS); ts != "" {
 									ui.Text(c, ts).FontSize(t.Rem(0.76)).TextColor(t.TextMuted)
 								}
 								ui.Spacer(c)
-								if ui.Button(c, "").Label("复制本轮").Tooltip("复制这一轮为 Markdown").
-									Children(func() { ui.Icon(c, iconCopy).Size(13, 13) }).Clicked() {
+								if squareIconButton(c, iconCopy, 13, "复制本轮", "复制这一轮为 Markdown").Clicked() {
 									copyTurnIdx = row.TurnIndex
 								}
 							})
-							ui.Text(c, turn.Question.Text).FontSize(t.Rem(0.95)).LineHeight(1.5).Selectable()
+							ui.Text(c, turn.Question.Text).FontSize(t.Rem(0.95)).LineHeight(1.55).Selectable()
 						})
 					})
 				}
 
 			case session.RowTimeline:
 				summary := session.SummarizeTurnTimeline(turn)
-				ui.Box(c).FillWidth().Padding(t.Space(1), t.Space(5)).Children(func() {
+				ui.Box(c).FillWidth().Padding(t.Space(1), padRight, t.Space(1), padLeft).Children(func() {
 					btn := ui.Button(c, "").FillWidth().Justify(ui.Start).Gap(t.Space(1.5)).
 						Padding(t.Space(1.5), t.Space(2.5)).
 						Children(func() {
@@ -384,19 +381,19 @@ func (a *App) viewReaderBody(c *ui.Context, s session.SessionMeta, info session.
 
 			case session.RowStep:
 				if row.Step != nil {
-					a.viewStepRow(c, *row.Step, s, style, isActiveHit, &toggleStepID)
+					a.viewStepRow(c, *row.Step, s, style, isActiveHit, padLeft, padRight, &toggleStepID)
 				}
 
 			case session.RowFinal:
 				if turn.Final != nil {
 					bg := t.Background
 					if isActiveHit {
-						bg = t.Warning.Alpha(0.12)
+						bg = t.Warning.Alpha(0.10)
 					}
-					ui.Box(c).FillWidth().Padding(t.Space(2), t.Space(5)).Background(bg).Children(func() {
+					ui.Box(c).FillWidth().Padding(t.Space(2), padRight, t.Space(2), padLeft).Background(bg).Children(func() {
 						ui.Column(c).FillWidth().Gap(t.Space(1.5)).Children(func() {
 							ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(t.Space(2)).Children(func() {
-								ui.Box(c).Size(8, 8).Radius(4).Background(accent)
+								RenderProviderIcon(c, s.ProviderID, 16)
 								ui.Text(c, info.DisplayName).FontSize(t.Rem(0.86)).FontWeight(600)
 								if turn.Final.Model != "" {
 									ui.Text(c, turn.Final.Model).FontSize(t.Rem(0.76)).TextColor(t.TextMuted)
@@ -408,8 +405,7 @@ func (a *App) viewReaderBody(c *ui.Context, s session.SessionMeta, info session.
 									ui.Textf(c, "%d tokens", turn.Final.Tokens).FontSize(t.Rem(0.76)).TextColor(t.TextMuted)
 								}
 								ui.Spacer(c)
-								if ui.Button(c, "").Label("复制回复").Tooltip("复制最终回复").
-									Children(func() { ui.Icon(c, iconCopy).Size(13, 13) }).Clicked() {
+								if squareIconButton(c, iconCopy, 13, "复制回复", "复制最终回复").Clicked() {
 									a.CopyText(c, turn.Final.Text, "已复制回复内容")
 								}
 							})
@@ -418,19 +414,29 @@ func (a *App) viewReaderBody(c *ui.Context, s session.SessionMeta, info session.
 					})
 				}
 			}
-		}).Fill().Padding(t.Space(2), 0, t.Space(8), 0).Label("对话内容")
+		}).Fill().Padding(t.Space(2), 0, t.Space(14), 0).Label("对话内容")
 
-		// Floating jump-to-bottom button when scrolled away from end
+		// ── Floating Fisheye Minimap Rail + Hover Preview Card ──────────
+		if showMinimap {
+			a.viewFloatingMinimap(c)
+		}
+
+		// ── Centered Floating Circular Jump-to-Latest Button ────────────
 		if len(a.ReaderRows) >= 6 && !a.ReaderListState.AtEnd() {
-			ui.Row(c).FillWidth().Justify(ui.End).Padding(t.Space(3)).AlignSelf(ui.End).Children(func() {
-				if ui.PrimaryButton(c, "").Label("跳到底部").Tooltip("跳到最新内容").Gap(t.Space(1)).
-					Children(func() {
-						ui.Icon(c, iconArrowDown).Size(13, 13)
-						ui.Text(c, "底部").FontSize(t.Rem(0.82))
-					}).Clicked() {
-					a.ReaderListState.ScrollToEnd()
-				}
+			bg := t.Background
+			fab := ui.Box(c).Absolute().Bottom(18).LeftPercent(50).Translate(-18, 0).ZIndex(20).
+				Size(36, 36).Radius(18).Center().Border(1, t.Border).
+				Shadow(0, 4, 14, 0, ui.RGBA(0, 0, 0, 0.16)).
+				Label("跳到最新内容").Tooltip("跳到最新内容")
+			if fab.Hovered() {
+				bg = t.SurfaceHover
+			}
+			fab.Background(bg).Children(func() {
+				ui.Icon(c, iconArrowDown).Size(16, 16).TextColor(t.Text)
 			})
+			if fab.Clicked() {
+				a.ReaderListState.ScrollToEnd()
+			}
 		}
 	})
 
@@ -456,7 +462,193 @@ func (a *App) viewReaderBody(c *ui.Context, s session.SessionMeta, info session.
 	}
 }
 
-func (a *App) viewStepRow(c *ui.Context, step session.TimelineStep, s session.SessionMeta, style session.AgentReaderStyle, isActiveHit bool, toggleStepID *string) {
+// viewFloatingMinimap renders a vertically centered left-edge fisheye tick rail
+// with continuous same-frame pointer tracking and a smooth hover preview card.
+func (a *App) viewFloatingMinimap(c *ui.Context) {
+	t := c.Theme()
+
+	// Determine currently visible turn index from virtualized list scroll state.
+	activeTurn := 0
+	if first, _ := a.ReaderListState.Visible(); first >= 0 && first < len(a.ReaderRows) {
+		activeTurn = a.ReaderRows[first].TurnIndex
+	}
+	if a.ReaderListState.AtEnd() && len(a.ReaderRows) > 0 {
+		activeTurn = a.ReaderRows[len(a.ReaderRows)-1].TurnIndex
+	}
+
+	// Cap visible minimap ticks cleanly for very long sessions (window anchored to activeTurn
+	// so ticks stay rock-steady under the pointer while scrubbing).
+	const maxTicks = 36
+	startIdx := 0
+	endIdx := len(a.Turns)
+	if len(a.Turns) > maxTicks {
+		startIdx = activeTurn - maxTicks/2
+		if startIdx < 0 {
+			startIdx = 0
+		}
+		endIdx = startIdx + maxTicks
+		if endIdx > len(a.Turns) {
+			endIdx = len(a.Turns)
+			startIdx = endIdx - maxTicks
+		}
+	}
+	tickCount := endIdx - startIdx
+
+	const (
+		tickStep float32 = 12
+		railPadY float32 = 8
+	)
+
+	jumpTurn := -1
+	hoveredIdx := -1
+	focalFloat := float64(activeTurn)
+	pointerTracking := false
+
+	// Vertically centered container spanning full reader height on the left edge.
+	// Reading PointerPosition directly on the rail computes exact hover index & continuous
+	// Gaussian bar widths in the SAME frame (zero 1-frame lag, zero dead gaps between ticks).
+	ui.Box(c).Absolute().Left(0).Top(0).Bottom(0).Width(44).ZIndex(16).
+		Justify(ui.Center).AlignItems(ui.Start).Padding(0, 0, 0, 8).Children(func() {
+		rail := ui.Column(c.Key("minimap-rail")).Bind(&a.minimapRailHandle).
+			Width(36).Padding(railPadY, 2).AlignItems(ui.Start).
+			Label("对话目录导航")
+
+		if _, py, ok := rail.PointerPosition(); ok && tickCount > 0 {
+			rel := (py - railPadY - tickStep*0.5) / tickStep
+			if rel < 0 {
+				rel = 0
+			}
+			if rel > float32(tickCount-1) {
+				rel = float32(tickCount - 1)
+			}
+			focalFloat = float64(startIdx) + float64(rel)
+			hoveredIdx = startIdx + int(math.Round(float64(rel)))
+			if hoveredIdx < startIdx {
+				hoveredIdx = startIdx
+			}
+			if hoveredIdx >= endIdx {
+				hoveredIdx = endIdx - 1
+			}
+			pointerTracking = true
+		} else if a.HoveredOutlineTurn >= startIdx && a.HoveredOutlineTurn < endIdx {
+			focalFloat = float64(a.HoveredOutlineTurn)
+		}
+
+		if rail.Clicked() {
+			if hoveredIdx >= 0 {
+				jumpTurn = hoveredIdx
+			} else if a.HoveredOutlineTurn >= 0 {
+				jumpTurn = a.HoveredOutlineTurn
+			}
+		}
+
+		rail.Children(func() {
+			for idx := startIdx; idx < endIdx; idx++ {
+				ti := idx
+				d := math.Abs(float64(ti) - focalFloat)
+				// Smooth continuous bell curve: 26px at cursor/active, tapering smoothly to 6px.
+				barW := float32(6.0 + 20.0*math.Exp(-(d*d)/2.6))
+				barH := float32(2.0)
+				var barColor ui.Color
+				switch {
+				case d < 0.55:
+					barColor = t.Text
+					barH = 2.5
+				case d < 1.6:
+					barColor = t.TextMuted.Alpha(0.72)
+				default:
+					barColor = t.TextMuted.Alpha(0.38)
+				}
+
+				ui.Box(c).Width(30).Height(tickStep).Justify(ui.Center).AlignItems(ui.Start).Children(func() {
+					ui.Box(c).Width(barW).Height(barH).Radius(barH / 2).Background(barColor)
+				})
+			}
+		})
+	})
+
+	// Floating preview card directly adjacent to the rail (with zero gap so moving
+	// pointer from the rail onto the card never flickers or dismisses it).
+	previewIdx := hoveredIdx
+	if previewIdx < 0 && a.HoveredOutlineTurn >= startIdx && a.HoveredOutlineTurn < endIdx {
+		previewIdx = a.HoveredOutlineTurn
+	}
+
+	cardHovered := false
+	if previewIdx >= 0 && previewIdx < len(a.Turns) {
+		turn := a.Turns[previewIdx]
+		bodyBounds := a.readerBodyHandle.Bounds(c)
+		railBounds := a.minimapRailHandle.Bounds(c)
+
+		relRow := float32(previewIdx - startIdx)
+		tickCenterY := (railBounds.Y - bodyBounds.Y) + railPadY + relRow*tickStep + tickStep*0.5
+		cardTop := tickCenterY - 46
+		if railBounds.H == 0 {
+			// Fallback before first layout commit (e.g. headless test setting HoveredOutlineTurn directly)
+			cardTop = max(float32(16), bodyBounds.H*0.5-46)
+		}
+		if cardTop < 12 {
+			cardTop = 12
+		}
+		if bodyBounds.H > 140 && cardTop > bodyBounds.H-128 {
+			cardTop = bodyBounds.H - 128
+		}
+
+		// Wrapper starts flush with the rail's right edge (Left(44)) with a 10px transparent hover bridge
+		// so moving pointer from rail to card has zero gap and zero overlap with the rail.
+		cardWrap := ui.Box(c.Key("minimap-card-wrap")).Absolute().Left(44).Top(cardTop).ZIndex(18).
+			Padding(0, 0, 0, 10)
+		if cardWrap.Hovered() {
+			cardHovered = true
+		}
+		cardWrap.Children(func() {
+			card := ui.Column(c).Width(312).Padding(t.Space(3), t.Space(3.5)).Radius(14).
+				Background(t.Background).Border(1, t.Border).
+				Shadow(0, 8, 24, 0, ui.RGBA(0, 0, 0, 0.14)).Gap(t.Space(1.5))
+			if card.Hovered() {
+				cardHovered = true
+			}
+			if card.Clicked() {
+				jumpTurn = previewIdx
+			}
+			card.Children(func() {
+				ui.Row(c).FillWidth().Gap(t.Space(2)).AlignItems(ui.Center).Children(func() {
+					ui.Text(c, turn.QuestionPreview()).FontSize(t.Rem(0.92)).FontWeight(600).TextColor(t.Text).
+						Grow(1).SingleLine()
+					ui.Icon(c, iconBookmark).Size(14, 14).TextColor(t.TextMuted)
+				})
+
+				replyPreview := ""
+				if turn.Final != nil && strings.TrimSpace(turn.Final.Text) != "" {
+					replyPreview = session.TruncateRunes(turn.Final.Text, 120)
+				} else if len(turn.Steps) > 0 {
+					replyPreview = session.SummarizeTurnTimeline(turn)
+				}
+				if replyPreview != "" {
+					ui.Text(c, replyPreview).FontSize(t.Rem(0.84)).TextColor(t.TextMuted).
+						LineHeight(1.45).Lines(1, 3).Ellipsis("…")
+				}
+			})
+		})
+	}
+
+	if pointerTracking {
+		a.HoveredOutlineTurn = hoveredIdx
+	} else if !cardHovered {
+		a.HoveredOutlineTurn = -1
+	}
+
+	if jumpTurn >= 0 {
+		for i, r := range a.ReaderRows {
+			if r.TurnIndex == jumpTurn && r.Kind != session.RowTurnDivider {
+				a.ReaderListState.ScrollTo(i, ui.Start)
+				break
+			}
+		}
+	}
+}
+
+func (a *App) viewStepRow(c *ui.Context, step session.TimelineStep, s session.SessionMeta, style session.AgentReaderStyle, isActiveHit bool, padLeft, padRight float32, toggleStepID *string) {
 	t := c.Theme()
 	expanded := a.StepExpanded[step.ID] || isActiveHit
 	title := session.FormatStepTitle(step, style, s.ProjectDir)
@@ -473,10 +665,10 @@ func (a *App) viewStepRow(c *ui.Context, step session.TimelineStep, s session.Se
 
 	cardBg := t.Surface
 	if isActiveHit {
-		cardBg = t.Warning.Alpha(0.14)
+		cardBg = t.Warning.Alpha(0.12)
 	}
 
-	ui.Box(c).FillWidth().Padding(t.Space(0.75), t.Space(5), t.Space(0.75), t.Space(7)).Children(func() {
+	ui.Box(c).FillWidth().Padding(t.Space(0.75), padRight, t.Space(0.75), padLeft+t.Space(2)).Children(func() {
 		ui.Column(c).FillWidth().Background(cardBg).Radius(t.Radius).Border(1, t.Border).
 			Padding(t.Space(1.5), t.Space(2.5)).Gap(t.Space(1.5)).Children(func() {
 			// Step header row
@@ -544,7 +736,6 @@ func (a *App) viewStepRow(c *ui.Context, step session.TimelineStep, s session.Se
 						})
 					}
 				case session.StepTool:
-					// File diff using MyGo's native editor.DiffView when OldText/NewText available
 					if step.Call != nil && step.Call.Diff != nil {
 						diff := step.Call.Diff
 						if diff.OldText != "" || diff.NewText != "" {
@@ -604,66 +795,6 @@ func (a *App) getOrCreateDiffState(stepID string, diff *session.DiffSummary) *ed
 	}
 	a.DiffStates[stepID] = ds
 	return ds
-}
-
-func (a *App) viewOutlinePane(c *ui.Context) {
-	t := c.Theme()
-	var jumpTurnIdx = -1
-
-	ui.Column(c).Fill().Background(t.Surface).Children(func() {
-		ui.Row(c).FillWidth().Padding(t.Space(2), t.Space(3)).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "对话目录").FontSize(t.Rem(0.86)).FontWeight(600).Grow(1)
-			ui.Badge(c, fmt.Sprint(len(a.Turns)))
-		})
-		ui.Divider(c)
-
-		a.OutlineListState.Key = func(i int) any {
-			if i >= 0 && i < len(a.Turns) {
-				return a.Turns[i].Key
-			}
-			return i
-		}
-		ui.List(c, &a.OutlineListState, len(a.Turns)).Grow(1).FillWidth().Label("对话目录").Rows(func(row ui.ListRow) {
-			rc := row.Context
-			turn := a.Turns[row.Index]
-			bg := ui.Transparent
-			if row.Hovered() {
-				bg = t.SurfaceHover
-			}
-			box := ui.Column(rc).FillWidth().Background(bg).Padding(t.Space(1.75), t.Space(2.5)).Gap(t.Space(0.5)).
-				BorderWidth(0, 0, 1, 0).BorderColor(t.Border)
-			box.Children(func() {
-				ui.Row(rc).FillWidth().Gap(t.Space(1)).AlignItems(ui.Center).Children(func() {
-					ui.Textf(rc, "#%d", row.Index+1).FontSize(t.Rem(0.75)).TextColor(t.TextMuted)
-					ui.Text(rc, turn.QuestionPreview()).FontSize(t.Rem(0.82)).FontWeight(500).
-						Grow(1).Lines(1, 1).Ellipsis("…")
-				})
-				ui.Row(rc).FillWidth().Gap(t.Space(1.5)).Children(func() {
-					if len(turn.Steps) > 0 {
-						ui.Textf(rc, "%d 步", len(turn.Steps)).FontSize(t.Rem(0.74)).TextColor(t.TextMuted)
-					}
-					if turn.ErrorCount > 0 {
-						ui.Textf(rc, "%d 错", turn.ErrorCount).FontSize(t.Rem(0.74)).TextColor(t.Danger)
-					}
-					if turn.DiffFiles > 0 {
-						ui.Textf(rc, "+%d −%d", turn.DiffAdded, turn.DiffRemoved).FontSize(t.Rem(0.74)).TextColor(t.Success)
-					}
-				})
-			})
-			if box.RowClicked() {
-				jumpTurnIdx = row.Index
-			}
-		})
-	})
-
-	if jumpTurnIdx >= 0 {
-		for i, r := range a.ReaderRows {
-			if r.TurnIndex == jumpTurnIdx && r.Kind != session.RowTurnDivider {
-				a.ReaderListState.ScrollTo(i, ui.Start)
-				break
-			}
-		}
-	}
 }
 
 func (a *App) latestModel() string {
